@@ -1,4 +1,5 @@
 #include <windows.h>
+#include <windowsx.h>
 #include <commdlg.h>
 
 #include <algorithm>
@@ -60,6 +61,7 @@ UINT g_resizeHeight = 0;
 UINT g_minWindowWidth = 1000;
 UINT g_minWindowHeight = 700;
 HWND g_mainWindow = nullptr;
+float g_dpiScale = 1.0f;
 
 bool CreateDeviceD3D(HWND window);
 void CleanupDeviceD3D();
@@ -440,6 +442,48 @@ void StyleApplication() {
     colors[ImGuiCol_Separator] = ImVec4(0.16f, 0.19f, 0.24f, 1.00f);
     colors[ImGuiCol_ScrollbarBg] = colors[ImGuiCol_WindowBg];
     colors[ImGuiCol_ScrollbarGrab] = ImVec4(0.22f, 0.27f, 0.33f, 1.00f);
+}
+
+void RequestApplicationDpiScale(float scale) {
+    g_dpiScale = std::clamp(scale, 1.0f, 4.0f);
+    g_minWindowWidth =
+        (UINT)std::lround(1000.0f * g_dpiScale);
+    g_minWindowHeight =
+        (UINT)std::lround(700.0f * g_dpiScale);
+}
+
+void ApplyLogicalDisplayScale(ImGuiIO& io) {
+    // Keep layout in DPI-independent logical pixels. The DirectX backend
+    // multiplies the draw data by FramebufferScale for the physical surface.
+    io.DisplaySize.x /= g_dpiScale;
+    io.DisplaySize.y /= g_dpiScale;
+    io.DisplayFramebufferScale = ImVec2(g_dpiScale, g_dpiScale);
+}
+
+void CorrectLogicalMousePosition(HWND window, ImGuiIO& io) {
+    POINT position{};
+    RECT clientRect{};
+    if (!GetCursorPos(&position) ||
+        !ScreenToClient(window, &position) ||
+        !GetClientRect(window, &clientRect)) {
+        return;
+    }
+
+    const bool insideClient =
+        position.x >= clientRect.left && position.x < clientRect.right &&
+        position.y >= clientRect.top && position.y < clientRect.bottom;
+    if (!insideClient && GetCapture() != window) {
+        return;
+    }
+
+    const ImVec2 logicalPosition(
+        (float)position.x / g_dpiScale,
+        (float)position.y / g_dpiScale);
+    io.MouseDelta = io.MousePosPrev.x > -FLT_MAX * 0.5f
+                        ? ImVec2(logicalPosition.x - io.MousePosPrev.x,
+                                 logicalPosition.y - io.MousePosPrev.y)
+                        : ImVec2(0.0f, 0.0f);
+    io.MousePos = logicalPosition;
 }
 
 void DrawConnectionPill(bool connected, const char* text) {
@@ -3411,8 +3455,7 @@ int main(int, char**) {
     ImGui_ImplWin32_EnableDpiAwareness();
     const float mainScale = ImGui_ImplWin32_GetDpiScaleForMonitor(
         MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY));
-    g_minWindowWidth = (UINT)std::lround(1000.0f * mainScale);
-    g_minWindowHeight = (UINT)std::lround(700.0f * mainScale);
+    RequestApplicationDpiScale(mainScale);
 
     WNDCLASSEXW windowClass = {
         sizeof(windowClass), CS_CLASSDC, WndProc, 0L, 0L,
@@ -3452,8 +3495,6 @@ int main(int, char**) {
                                  fontConfig.SizePixels, &fontConfig);
 
     StyleApplication();
-    ImGui::GetStyle().ScaleAllSizes(mainScale);
-    ImGui::GetStyle().FontScaleDpi = mainScale;
 
     ImGui_ImplWin32_Init(window);
     ImGui_ImplDX11_Init(g_d3dDevice, g_d3dContext);
@@ -3494,7 +3535,9 @@ int main(int, char**) {
 
         ImGui_ImplDX11_NewFrame();
         ImGui_ImplWin32_NewFrame();
+        ApplyLogicalDisplayScale(io);
         ImGui::NewFrame();
+        CorrectLogicalMousePosition(window, io);
         app.Draw(io.DisplaySize);
         ImGui::Render();
 
@@ -3593,6 +3636,14 @@ extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(
 
 LRESULT WINAPI WndProc(HWND window, UINT message, WPARAM wParam,
                        LPARAM lParam) {
+    // Win32 mouse messages are physical pixels; ImGui uses logical pixels.
+    if (message == WM_MOUSEMOVE) {
+        const int logicalX =
+            (int)std::lround(GET_X_LPARAM(lParam) / g_dpiScale);
+        const int logicalY =
+            (int)std::lround(GET_Y_LPARAM(lParam) / g_dpiScale);
+        lParam = MAKELPARAM(logicalX, logicalY);
+    }
     if (ImGui_ImplWin32_WndProcHandler(window, message, wParam, lParam)) {
         return true;
     }
@@ -3602,6 +3653,22 @@ LRESULT WINAPI WndProc(HWND window, UINT message, WPARAM wParam,
             auto* minimum = reinterpret_cast<MINMAXINFO*>(lParam);
             minimum->ptMinTrackSize.x = (LONG)g_minWindowWidth;
             minimum->ptMinTrackSize.y = (LONG)g_minWindowHeight;
+            return 0;
+        }
+        case WM_DPICHANGED: {
+            const RECT* suggested =
+                reinterpret_cast<const RECT*>(lParam);
+            if (suggested != nullptr) {
+                SetWindowPos(window, nullptr, suggested->left,
+                             suggested->top,
+                             suggested->right - suggested->left,
+                             suggested->bottom - suggested->top,
+                             SWP_NOACTIVATE | SWP_NOZORDER);
+            }
+            const UINT dpi = HIWORD(wParam);
+            if (dpi != 0) {
+                RequestApplicationDpiScale((float)dpi / 96.0f);
+            }
             return 0;
         }
         case WM_SIZE:

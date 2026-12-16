@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.20)
 
-project(pico_meter LANGUAGES CXX)
+project(pico_meter LANGUAGES CXX RC)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -14,6 +14,7 @@ add_executable(pico_meter WIN32
     src/measurement_model.cpp
     src/capture_file.cpp
     src/csv_export.cpp
+    src/pico_meter.rc
 
     ${IMGUI_ROOT}/imgui.cpp
     ${IMGUI_ROOT}/imgui_draw.cpp
@@ -65,6 +66,7 @@ target_link_libraries(pico_meter PRIVATE
 if(MSVC)
     target_link_options(pico_meter PRIVATE
         /ENTRY:mainCRTStartup
+        /MANIFEST:NO
     )
 else()
     target_link_options(pico_meter PRIVATE
